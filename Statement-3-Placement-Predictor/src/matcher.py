@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -63,11 +64,18 @@ def _stack_to_text(tech_stack: list[str]) -> str:
     return ", ".join(skill.strip().lower() for skill in tech_stack if skill and skill.strip())
 
 
+@lru_cache(maxsize=1)
+def _get_embedder() -> SentenceTransformer:
+    return SentenceTransformer(EMBEDDING_MODEL)
+
+
 def find_top_experience_matches(user_tech_stack: list[str], top_k: int = 3) -> list[dict[str, Any]]:
     if not user_tech_stack:
         raise ValueError("user_tech_stack must contain at least one skill.")
+    if top_k < 1:
+        raise ValueError("top_k must be >= 1.")
 
-    model = SentenceTransformer(EMBEDDING_MODEL)
+    model = _get_embedder()
     query_text = _stack_to_text(user_tech_stack)
     corpus_texts = [_stack_to_text(exp.tech_stack) for exp in DUMMY_EXPERIENCES]
 

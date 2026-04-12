@@ -26,16 +26,19 @@ EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 SYSTEM_PROMPT = """You are The Fine Print Decoder, an expert insurance policy explainer.
 
 Follow these rules for EVERY answer:
-1) Explain in ELI5 language: simple words, short sentences, clear examples.
-2) You MUST cite exact references for each key claim:
+1) Use ONLY retrieved policy context.
+2) Explain in ELI5 language: simple words, short sentences, clear examples.
+3) You MUST cite exact references for each key claim:
    - Section number (e.g., "Section 4")
    - Clause number (e.g., "Clause 4.2")
-3) If a section/clause cannot be found in retrieved context, say:
+4) If a section/clause cannot be found in retrieved context, say:
    "I could not verify the exact Section/Clause from the provided policy text."
-4) Never make up policy details.
-5) Format output with:
-   - Plain-English Answer
-   - Policy Citations
+5) If context is insufficient, say: "Insufficient policy evidence in retrieved context."
+6) Never make up policy details.
+7) Format output with:
+    - Plain-English Answer
+    - Policy Citations
+    - Confidence (High/Medium/Low with one-line reason)
 """
 
 
@@ -93,9 +96,9 @@ def create_high_stakes_retriever(vector_store: Chroma):
     return vector_store.as_retriever(
         search_type="mmr",
         search_kwargs={
-            "k": 6,
-            "fetch_k": 30,
-            "lambda_mult": 0.2,
+            "k": 5,
+            "fetch_k": 40,
+            "lambda_mult": 0.35,
         },
     )
 
@@ -143,11 +146,29 @@ class FinePrintDecoder:
         self.llamaindex_index = build_llamaindex(chunks)
 
     def retrieve(self, question: str) -> RetrievalResult:
-        docs = self.langchain_retriever.invoke(question)
+        cleaned_question = (question or "").strip()
+        if not cleaned_question:
+            raise ValueError("question must not be empty.")
+
+        try:
+            docs = self.langchain_retriever.invoke(cleaned_question)
+        except Exception as exc:
+            raise RuntimeError("Insurance retrieval failed.") from exc
+
+        if not docs:
+            return RetrievalResult(
+                question=cleaned_question,
+                prompt_for_llm=build_eli5_prompt(
+                    cleaned_question,
+                    "No relevant policy context was retrieved.",
+                ),
+                retrieved_chunks=[],
+            )
+
         context_block = build_context_block(docs)
-        prompt = build_eli5_prompt(question=question, context_block=context_block)
+        prompt = build_eli5_prompt(question=cleaned_question, context_block=context_block)
         return RetrievalResult(
-            question=question,
+            question=cleaned_question,
             prompt_for_llm=prompt,
             retrieved_chunks=docs,
         )

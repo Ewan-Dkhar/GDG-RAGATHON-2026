@@ -4,9 +4,11 @@ from pathlib import Path
 from importlib import util
 import re
 import sys
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import pandas as pd
+import plotly.express as px
 import streamlit as st
 
 
@@ -29,18 +31,21 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
-    header {visibility: hidden;}
+    #MainMenu, footer, header {visibility: hidden;}
     .block-container {
-        padding-top: 1.2rem;
+        max-width: 1240px;
+        padding-top: 1rem;
         padding-bottom: 1.2rem;
-        max-width: 1200px;
+    }
+    .hero {
+        padding: 1rem 1.2rem;
+        border-radius: 14px;
+        margin-bottom: 1rem;
+        background: linear-gradient(135deg, rgba(99,102,241,.16), rgba(16,185,129,.14));
+        border: 1px solid rgba(120,120,120,.25);
     }
     .stButton > button {
         border-radius: 12px;
-        border: 1px solid rgba(120, 120, 120, 0.35);
-        padding: 0.45rem 0.95rem;
         font-weight: 600;
     }
     .pill {
@@ -56,6 +61,10 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def render_hero(title: str, subtitle: str) -> None:
+    st.markdown(f"<div class='hero'><h3>{title}</h3><p>{subtitle}</p></div>", unsafe_allow_html=True)
 
 
 def _load_module(module_name: str, file_path: Path):
@@ -86,6 +95,21 @@ def get_predictor_pipeline():
     return module.train_model()
 
 
+@st.cache_resource(show_spinner=False)
+def get_parser_module():
+    return _load_module("placement_parser", PLACEMENT_PARSER)
+
+
+@st.cache_resource(show_spinner=False)
+def get_matcher_module():
+    return _load_module("placement_matcher", PLACEMENT_MATCHER)
+
+
+@st.cache_resource(show_spinner=False)
+def get_predictor_module_runtime():
+    return _load_module("placement_predictor_runtime", PLACEMENT_PREDICTOR)
+
+
 def extract_citations(text: str) -> tuple[str, str]:
     section = re.search(r"\bSection\s+([A-Za-z0-9.\-]+)", text, flags=re.IGNORECASE)
     clause = re.search(r"\bClause\s+([A-Za-z0-9.\-]+)", text, flags=re.IGNORECASE)
@@ -95,9 +119,10 @@ def extract_citations(text: str) -> tuple[str, str]:
 
 
 def render_statement_1() -> None:
-    st.title("🛡️ Statement 1 · The Fine Print Decoder")
-    st.subheader("High-stakes insurance reasoning with citation-first retrieval")
-    st.divider()
+    render_hero(
+        "🛡️ Statement 1 · The Fine Print Decoder",
+        "High-stakes insurance reasoning with citation-first retrieval",
+    )
 
     if "s1_messages" not in st.session_state:
         st.session_state.s1_messages = [
@@ -124,13 +149,21 @@ def render_statement_1() -> None:
         st.markdown(question)
 
     with st.chat_message("assistant", avatar="🧠"):
-        with st.status("🔎 Retrieving policy evidence...", expanded=False):
-            decoder = get_insurance_decoder()
-            result = decoder.retrieve(question)
+        try:
+            with st.status("🔎 Retrieving policy evidence...", expanded=False):
+                decoder = get_insurance_decoder()
+                result = decoder.retrieve(question)
+        except (ValueError, RuntimeError) as exc:
+            answer = f"I could not process that question: {exc}"
+            st.error(answer)
+            st.toast("Insurance retrieval failed.", icon="❌")
+            st.session_state.s1_messages.append({"role": "assistant", "avatar": "🧠", "content": answer})
+            return
 
         if not result.retrieved_chunks:
             answer = "I could not find relevant policy context for this question."
             st.warning(answer)
+            st.toast("No evidence found.", icon="⚠️")
             st.session_state.s1_messages.append({"role": "assistant", "avatar": "🧠", "content": answer})
             return
 
@@ -184,57 +217,85 @@ def render_restaurant_card(restaurant: dict[str, Any]) -> None:
 
 
 def render_statement_2() -> None:
-    st.title("🍽️ Statement 2 · Lucknow Foodie Guide")
-    st.subheader("Hybrid Search: Dense semantic matching + strict metadata filters")
-    st.divider()
+    render_hero(
+        "🍽️ Statement 2 · Lucknow Foodie Guide",
+        "Hybrid search with dense semantics and strict budget/diet filters",
+    )
 
-    col1, col2, col3 = st.columns([2.2, 1, 1], gap="large")
-    with col1:
-        query = st.text_input("What are you craving?", "Suggest a budget-friendly Biryani place")
-    with col2:
-        budget = st.selectbox("Budget", ["any", "budget", "mid", "premium"], index=1)
-    with col3:
-        veg_pref = st.selectbox("Diet Preference", ["any", "veg", "non-veg"], index=2)
+    tab_search, tab_about = st.tabs(["Search", "How ranking works"])
 
-    if st.button("🔍 Find Restaurants", use_container_width=True):
-        with st.spinner("Embedding vibe, applying hard filters, and ranking places..."):
-            engine = get_foodie_engine()
-            budget_filter = None if budget == "any" else budget
-            veg_filter = None if veg_pref == "any" else (veg_pref == "veg")
-            matches = engine.hybrid_search(query=query, budget=budget_filter, is_veg=veg_filter, limit=6)
+    with tab_about:
+        st.info("Dense semantic retrieval + strict metadata filter in Qdrant.")
+        with st.expander("Ranking details"):
+            st.write(
+                "The query is embedded, then scored with cosine similarity over restaurant vectors. "
+                "Budget and diet are hard constraints."
+            )
 
-        if not matches:
-            st.warning("No restaurants match this combination. Try relaxing one filter.")
-            return
+    with tab_search:
+        col1, col2, col3 = st.columns([2.2, 1, 1], gap="large")
+        with col1:
+            query = st.text_input("What are you craving?", "Suggest a budget-friendly Biryani place")
+        with col2:
+            budget = st.selectbox("Budget", ["any", "budget", "mid", "premium"], index=1)
+        with col3:
+            veg_pref = st.selectbox("Diet Preference", ["any", "veg", "non-veg"], index=2)
 
-        st.success(f"Found {len(matches)} curated match(es).")
-        st.toast("Hybrid search completed.", icon="🍽️")
+        if st.button("🔍 Find Restaurants", use_container_width=True):
+            if not query.strip():
+                st.error("Please enter a search query.")
+                return
 
-        cards_per_row = 3
-        for i in range(0, len(matches), cards_per_row):
-            row = matches[i : i + cards_per_row]
-            columns = st.columns(cards_per_row, gap="large")
-            for col, restaurant in zip(columns, row):
-                with col:
-                    render_restaurant_card(restaurant)
+            try:
+                with st.status("Running hybrid retrieval...", expanded=False):
+                    engine = get_foodie_engine()
+                    budget_filter = None if budget == "any" else budget
+                    veg_filter = None if veg_pref == "any" else (veg_pref == "veg")
+                    matches = engine.hybrid_search(query=query, budget=budget_filter, is_veg=veg_filter, limit=8)
+            except (ValueError, RuntimeError) as exc:
+                st.error(f"Search failed: {exc}")
+                st.toast("Hybrid search failed.", icon="❌")
+                return
+
+            if not matches:
+                st.warning("No restaurants match this combination. Try relaxing one filter.")
+                st.toast("No matches found.", icon="⚠️")
+                return
+
+            st.success(f"Found {min(6, len(matches))} curated match(es).")
+            st.toast("Hybrid search completed.", icon="🍽️")
+
+            cards_per_row = 3
+            visible_matches = matches[:6]
+            for i in range(0, len(visible_matches), cards_per_row):
+                row = visible_matches[i : i + cards_per_row]
+                columns = st.columns(cards_per_row, gap="large")
+                for col, restaurant in zip(columns, row):
+                    with col:
+                        render_restaurant_card(restaurant)
 
 
 def render_statement_3() -> None:
-    st.title("🎓 Statement 3 · Placement Predictor & Mentor")
-    st.subheader("Resume parsing + readiness regression + smart mentor matching")
-    st.divider()
+    render_hero(
+        "🎓 Statement 3 · Placement Predictor & Mentor",
+        "Resume parsing + readiness regression + smart mentor matching",
+    )
 
-    parser_module = _load_module("placement_parser", PLACEMENT_PARSER)
-    matcher_module = _load_module("placement_matcher", PLACEMENT_MATCHER)
+    parser_module = get_parser_module()
+    matcher_module = get_matcher_module()
+    predictor_module = get_predictor_module_runtime()
 
     uploaded_resume = st.file_uploader("Upload Resume (PDF)", type=["pdf"])
     manual_stack = st.text_input("Optional Tech Stack override (comma-separated)", "")
 
     if uploaded_resume and st.button("🚀 Analyze Candidate Profile", use_container_width=True):
-        temp_resume_path = ROOT_DIR / "Statement-3-Placement-Predictor" / "data" / "_uploaded_resume_temp.pdf"
-        temp_resume_path.write_bytes(uploaded_resume.getbuffer())
+        temp_resume_path: Path | None = None
 
         try:
+            with NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
+                temp_file.write(uploaded_resume.getbuffer())
+                temp_resume_path = Path(temp_file.name)
+
             with st.spinner("Extracting Resume Entities..."):
                 extracted = parser_module.parse_resume_pdf(temp_resume_path)
 
@@ -243,7 +304,6 @@ def render_statement_3() -> None:
 
             with st.status("📈 Training and scoring readiness...", expanded=False):
                 pipeline = get_predictor_pipeline()
-                predictor_module = _load_module("placement_predictor_runtime", PLACEMENT_PREDICTOR)
                 readiness_score = predictor_module.predict_readiness_score(extracted, trained_pipeline=pipeline)
 
             with st.spinner("Embedding Tech Stack and finding mentor matches..."):
@@ -256,31 +316,54 @@ def render_statement_3() -> None:
             c3.metric("Projects", str(len(extracted.get("projects", []))))
             c4.metric("Internships", str(len(extracted.get("internships", []))))
 
-            d1, d2 = st.columns([1.2, 2], gap="large")
-            with d1:
-                st.metric("Readiness Score", f"{readiness_score}/100")
-                has_open_source = bool(extracted.get("open_source_experience"))
-                st.metric("Open Source", "Yes" if has_open_source else "No")
-            with d2:
-                st.markdown("#### Parsed Resume Highlights")
-                st.write(f"**Tech Stack:** {', '.join(extracted.get('tech_stack', [])) or 'Not detected'}")
-                st.write(f"**Projects:** {len(extracted.get('projects', []))} listed")
-                st.write(f"**Internships:** {len(extracted.get('internships', []))} listed")
-                if extracted.get("open_source_experience"):
-                    st.write("**Open Source Signals:**")
-                    for item in extracted["open_source_experience"][:3]:
-                        st.write(f"- {item}")
+            radar_df = pd.DataFrame(
+                {
+                    "metric": ["CGPA", "Skills", "Projects", "Internships", "Open Source"],
+                    "value": [
+                        min(10.0, float(extracted.get("cgpa") or 0)),
+                        min(10.0, float(len(extracted.get("tech_stack", [])))),
+                        min(10.0, float(len(extracted.get("projects", [])))),
+                        min(10.0, float(len(extracted.get("internships", [])))),
+                        10.0 if extracted.get("open_source_experience") else 0.0,
+                    ],
+                }
+            )
+            fig = px.line_polar(radar_df, r="value", theta="metric", line_close=True, range_r=[0, 10])
+            fig.update_traces(fill="toself")
 
-            st.markdown("#### 🎯 Top 3 Smart Experience Matches")
-            if not top_matches:
-                st.info("No stack detected for matching yet. Add stack manually and rerun.")
-            else:
-                st.dataframe(pd.DataFrame(top_matches), use_container_width=True, hide_index=True)
+            tab_summary, tab_matches = st.tabs(["Summary", "Mentor Matches"])
+            with tab_summary:
+                d1, d2 = st.columns([1.2, 2], gap="large")
+                with d1:
+                    st.metric("Readiness Score", f"{readiness_score}/100")
+                    has_open_source = bool(extracted.get("open_source_experience"))
+                    st.metric("Open Source", "Yes" if has_open_source else "No")
+                with d2:
+                    st.markdown("#### Parsed Resume Highlights")
+                    st.write(f"**Tech Stack:** {', '.join(extracted.get('tech_stack', [])) or 'Not detected'}")
+                    st.write(f"**Projects:** {len(extracted.get('projects', []))} listed")
+                    st.write(f"**Internships:** {len(extracted.get('internships', []))} listed")
+                    if extracted.get("open_source_experience"):
+                        st.write("**Open Source Signals:**")
+                        for item in extracted["open_source_experience"][:3]:
+                            st.write(f"- {item}")
+                st.markdown("#### Skill Strength Radar")
+                st.plotly_chart(fig, use_container_width=True)
+
+            with tab_matches:
+                st.markdown("#### 🎯 Top 3 Smart Experience Matches")
+                if not top_matches:
+                    st.info("No stack detected for matching yet. Add stack manually and rerun.")
+                else:
+                    st.dataframe(pd.DataFrame(top_matches), use_container_width=True, hide_index=True)
 
             st.success("Placement analysis completed successfully.")
             st.toast("Candidate profile analyzed perfectly.", icon="✅")
+        except (ValueError, RuntimeError, OSError) as exc:
+            st.error(f"Analysis failed: {exc}")
+            st.toast("Candidate analysis failed.", icon="❌")
         finally:
-            if temp_resume_path.exists():
+            if temp_resume_path and temp_resume_path.exists():
                 temp_resume_path.unlink()
 
 

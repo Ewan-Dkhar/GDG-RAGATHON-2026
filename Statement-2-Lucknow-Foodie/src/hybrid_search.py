@@ -113,19 +113,33 @@ class LucknowFoodieHybridSearch:
         is_veg: bool | None = None,
         limit: int = 3,
     ) -> list[dict[str, Any]]:
-        query_vector = self.embedder.encode(query).tolist()
+        if not query or not query.strip():
+            raise ValueError("query must not be empty.")
+        if limit < 1:
+            raise ValueError("limit must be >= 1.")
+
+        try:
+            query_vector = self.embedder.encode(query.strip()).tolist()
+        except Exception as exc:
+            raise RuntimeError("Failed to generate query embedding.") from exc
+
         metadata_filter = self._build_metadata_filter(budget=budget, is_veg=is_veg)
 
-        # Using the modern query_points API to avoid the search/search3 error
-        response = self.client.query_points(
-            collection_name=COLLECTION_NAME,
-            query=query_vector,
-            query_filter=metadata_filter,
-            limit=limit,
-            with_payload=True,
-        )
+        try:
+            # Using the modern query_points API to avoid the search/search3 error
+            response = self.client.query_points(
+                collection_name=COLLECTION_NAME,
+                query=query_vector,
+                query_filter=metadata_filter,
+                limit=limit,
+                with_payload=True,
+            )
+        except Exception as exc:
+            raise RuntimeError("Vector database query failed.") from exc
         
         hits = response.points
+        if not hits:
+            return []
 
         results: list[dict[str, Any]] = []
         for hit in hits:

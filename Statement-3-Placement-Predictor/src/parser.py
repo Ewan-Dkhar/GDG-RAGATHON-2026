@@ -5,8 +5,9 @@ from typing import Callable
 import json
 import re
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from PyPDF2 import PdfReader
+from PyPDF2.errors import PdfReadError
 
 
 class ResumeExtraction(BaseModel):
@@ -22,12 +23,23 @@ def extract_text_from_pdf(pdf_path: str | Path) -> str:
     if not path.exists():
         raise FileNotFoundError(f"Resume file not found: {path}")
 
-    reader = PdfReader(str(path))
+    try:
+        reader = PdfReader(str(path))
+    except PdfReadError as exc:
+        raise ValueError("Uploaded PDF is corrupted or unreadable.") from exc
+
     text_parts: list[str] = []
-    for page in reader.pages:
-        page_text = page.extract_text() or ""
+    for idx, page in enumerate(reader.pages, start=1):
+        try:
+            page_text = page.extract_text() or ""
+        except Exception as exc:
+            raise ValueError(f"Failed to extract text from page {idx}.") from exc
         text_parts.append(page_text)
-    return "\n".join(text_parts).strip()
+
+    full_text = "\n".join(text_parts).strip()
+    if not full_text:
+        raise ValueError("No extractable text found in PDF. The file may be scanned image-only.")
+    return full_text
 
 
 def _heuristic_resume_parse(resume_text: str) -> ResumeExtraction:
@@ -96,9 +108,15 @@ def parse_resume_with_llm_structured_output(
     user_prompt = f"Resume text:\n{resume_text}\n\nExtract the fields as JSON."
 
     if llm_callable is not None:
-        llm_raw_output = llm_callable(f"{system_prompt}\n\n{user_prompt}")
-        parsed = ResumeExtraction.model_validate(json.loads(llm_raw_output))
-        return parsed.model_dump()
+        try:
+            llm_raw_output = llm_callable(f"{system_prompt}\n\n{user_prompt}").strip()
+            if llm_raw_output.startswith("```"):
+                llm_raw_output = llm_raw_output.strip("`")
+                llm_raw_output = llm_raw_output.replace("json\n", "", 1).strip()
+            parsed = ResumeExtraction.model_validate(json.loads(llm_raw_output))
+            return parsed.model_dump()
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise ValueError("LLM output is not valid structured JSON for ResumeExtraction.") from exc
 
     heuristic = _heuristic_resume_parse(resume_text)
     return heuristic.model_dump()
